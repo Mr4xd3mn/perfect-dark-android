@@ -892,8 +892,8 @@ static inline s32 inputAxisScale(s32 x, const s32 deadzone, const f32 scale)
  * In the port's "PC" control style the second stick drives movement and the
  * mouse drives the camera, so the movement stick is written to the second
  * stick here, and the camera is driven by the look delta that
- * touchGetLookDelta() hands to the mouse code. The first stick is held at
- * zero so the on-screen stick can never turn the camera.
+ * touchGetLookDelta() hands to the mouse code. Idle touch controls leave
+ * physical controller axes alone.
  *
  * In a menu it is the other way around: the menu navigates with the first
  * stick, and a tap stands in for the accept button.
@@ -901,7 +901,7 @@ static inline s32 inputAxisScale(s32 x, const s32 deadzone, const f32 scale)
 static void inputApplyTouchControls(s32 idx, OSContPad *npad)
 {
 	/* The on-screen controls belong to player one only. */
-	if (idx != 0) {
+	if (idx != 0 || !touchGetEnabled()) {
 		return;
 	}
 
@@ -909,13 +909,8 @@ static void inputApplyTouchControls(s32 idx, OSContPad *npad)
 	touchGetLeftStick(&lx, &ly);
 	const u32 tbtn = touchGetButtons() | touchGetTapButton();
 
-	/* While the layout editor is open the buttons are being dragged around,
-	   so nothing is passed to the game. */
+	/* Dragging controls in the editor must not generate touch input. */
 	if (touchGetEditMode()) {
-		npad->stick_x = 0;
-		npad->stick_y = 0;
-		npad->rstick_x = 0;
-		npad->rstick_y = 0;
 		return;
 	}
 
@@ -924,8 +919,6 @@ static void inputApplyTouchControls(s32 idx, OSContPad *npad)
 			npad->stick_x = (s8)(lx * 127.f);
 			npad->stick_y = (s8)(ly * 127.f);
 		}
-		npad->rstick_x = 0;
-		npad->rstick_y = 0;
 		if (tbtn) {
 			npad->button |= tbtn;
 		}
@@ -933,8 +926,6 @@ static void inputApplyTouchControls(s32 idx, OSContPad *npad)
 			npad->button |= CONT_A;
 		}
 	} else {
-		npad->stick_x = 0;
-		npad->stick_y = 0;
 		if (lx != 0.f || ly != 0.f) {
 			npad->rstick_x = (s8)(lx * 127.f);
 			npad->rstick_y = (s8)(ly * 127.f);
@@ -985,16 +976,10 @@ s32 inputReadController(s32 idx, OSContPad *npad)
 		}
 	}
 
-#ifdef __ANDROID__
-	/*
-	 * The on-screen controls are applied before the physical controller is
-	 * consulted, and before the early-out below, so they work on a device
-	 * with no controller attached at all.
-	 */
-	inputApplyTouchControls(idx, npad);
-#endif
-
 	if (!pads[idx]) {
+#ifdef __ANDROID__
+		inputApplyTouchControls(idx, npad);
+#endif
 		return 0;
 	}
 
@@ -1038,10 +1023,8 @@ s32 inputReadController(s32 idx, OSContPad *npad)
 
 #ifdef __ANDROID__
 	/*
-	 * Apply the on-screen controls again, so they always win over the
-	 * physical controller. This keeps the on-screen stick strictly bound to
-	 * movement, and stops a physical controller from moving the on-screen
-	 * buttons around.
+	 * Active touch controls override only their own axes/buttons. Inactive
+	 * touch controls must not erase a physical controller's camera input.
 	 */
 	inputApplyTouchControls(idx, npad);
 #endif
