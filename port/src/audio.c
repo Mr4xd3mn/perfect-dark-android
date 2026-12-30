@@ -13,14 +13,9 @@ static u32 nextSize = 0;
 static s32 bufferSize = 512;
 static s32 queueLimit = 8192;
 
-s32 audioInit(void)
+static SDL_AudioDeviceID audioOpenDevice(SDL_AudioSpec *have)
 {
-	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-		sysLogPrintf(LOG_ERROR, "SDL audio init error: %s", SDL_GetError());
-		return -1;
-	}
-
-	SDL_AudioSpec want, have;
+	SDL_AudioSpec want;
 	SDL_zero(want);
 	want.freq = 22020; // TODO: this might cause trouble for some platforms
 	want.format = AUDIO_S16SYS;
@@ -28,13 +23,56 @@ s32 audioInit(void)
 	want.samples = bufferSize;
 	want.callback = NULL;
 
+	return SDL_OpenAudioDevice(NULL, 0, &want, have, 0);
+}
+
+s32 audioInit(void)
+{
+	SDL_AudioSpec have;
+
+#ifdef __ANDROID__
+	/*
+	 * SDL's AAudio driver writes buffers with a 1 ms timeout and drops
+	 * whatever does not fit, which comes out as crackling on some devices
+	 * (the Retroid Pocket 6, for one). The OpenSL ES driver queues buffers
+	 * and waits for each one to finish instead, so nothing is dropped.
+	 * Fall back to the default driver if OpenSL ES is not available.
+	 */
+	if (SDL_AudioInit("openslES") != 0) {
+		sysLogPrintf(LOG_WARNING, "openslES audio driver unavailable (%s), using the default driver", SDL_GetError());
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+			sysLogPrintf(LOG_ERROR, "SDL audio init error: %s", SDL_GetError());
+			return -1;
+		}
+	}
+#else
+	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+		sysLogPrintf(LOG_ERROR, "SDL audio init error: %s", SDL_GetError());
+		return -1;
+	}
+#endif
+
 	nextBuf = NULL;
 
-	dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+	dev = audioOpenDevice(&have);
+#ifdef __ANDROID__
+	if (dev == 0) {
+		/* The preferred driver could not open a device; try the default one. */
+		sysLogPrintf(LOG_WARNING, "opening audio with %s failed (%s), retrying with the default driver",
+			SDL_GetCurrentAudioDriver(), SDL_GetError());
+		SDL_AudioQuit();
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+			dev = audioOpenDevice(&have);
+		}
+	}
+#endif
 	if (dev == 0) {
 		sysLogPrintf(LOG_ERROR, "SDL_OpenAudio error: %s", SDL_GetError());
 		return -1;
 	}
+
+	sysLogPrintf(LOG_NOTE, "audio: driver %s, %d Hz, %d channels, %d samples",
+		SDL_GetCurrentAudioDriver(), have.freq, have.channels, have.samples);
 
 	SDL_PauseAudioDevice(dev, 0);
 
