@@ -258,6 +258,6 @@ It might be possible to build and run the game on platforms that are not specifi
 * Mouse Injector and 1964GEPD authors for some of the 60FPS- and mouselook-related fixes;
 * Raf for the 64-bit port;
 * NicNamSam for the icon;
-* Jamal Rjoob, for the Android port and the on-screen touch controls;
+* Mr4xd3mn, for the Android port and the on-screen touch controls;
 * everyone who has submitted pull requests and issues to this repository and tested the port;
 * probably more I'm forgetting.
