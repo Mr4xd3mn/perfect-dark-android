@@ -10,7 +10,7 @@
 
 #define CONFIG_MAX_SECNAME 128
 #define CONFIG_MAX_KEYNAME 256
-#define CONFIG_MAX_SETTINGS 300
+#define CONFIG_MAX_SETTINGS 400
 
 typedef enum {
 	CFG_NONE,
@@ -270,8 +270,17 @@ s32 configLoad(const char *fname)
 				sysLogPrintf(LOG_ERROR, "configLoad: malformed section line: %s", lineBuf);
 			}
 		} else if (token[0]) {
-			// probably a key=value pair; append key name to section name
+			// Probably a key=value pair: normally <section>.<key>. A key
+			// that is already a full registered name is used as-is: the
+			// Android launcher used to write its settings that way at the
+			// end of the file, under whatever section was last, which
+			// would otherwise read as <section>.Touch.Btn4.X. The section
+			// form wins when both exist, since saved files use it and
+			// keys below a section can themselves contain dots.
 			snprintf(keyBuf, sizeof(keyBuf) - 1, "%s.%s", curSec, token);
+			if (!configFindEntry(keyBuf) && configFindEntry(token)) {
+				snprintf(keyBuf, sizeof(keyBuf) - 1, "%s", token);
+			}
 			// eat =
 			line = strParseToken(line, token, NULL);
 			if (token[0] != '=' || token[1] != '\0') {

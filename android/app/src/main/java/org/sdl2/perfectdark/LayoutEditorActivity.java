@@ -26,7 +26,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Draggable preview of the gameplay buttons, in landscape like the game.
+ * Draggable preview of the gameplay and menu buttons, in landscape like
+ * the game. The MENU button switches between the two sets.
  *
  * Positions start from the same layout table the overlay uses
  * (port/src/touch.c) plus the saved Touch.BtnN offsets, and dragging writes
@@ -53,6 +54,16 @@ public class LayoutEditorActivity extends AppCompatActivity {
             {5, -1.45f, -1.25f, 0.85f, 2, R.drawable.btn_alt},
             {12, -5.35f, -5.35f, 0.95f, 0, R.drawable.btn_reload},
     };
+    // Menu buttons (idx 6..11 in touch.c): shown while a menu is open instead
+    // of the gamepad. Same table format as DEFS.
+    private static final Object[][] MENU_DEFS = {
+            {6, -2.60f, -4.30f, 0.80f, 3, R.drawable.btn_up},
+            {7, -2.60f, -0.90f, 0.80f, 3, R.drawable.btn_down},
+            {8, -0.90f, -2.60f, 0.80f, 3, R.drawable.btn_left},
+            {9, -4.30f, -2.60f, 0.80f, 3, R.drawable.btn_right},
+            {10, -1.45f, -1.45f, 1.00f, 0, R.drawable.btn_ok},
+            {11, -4.05f, -1.45f, 0.90f, 0, R.drawable.btn_back},
+    };
     // Per-preset overrides for R, B, A, Z (idx 1..4): ox, oy, radius.
     private static final float[][] ARC = {
             {}, {-3.15f, -4.55f, 0.85f}, {-5.05f, -2.55f, 0.85f},
@@ -72,6 +83,16 @@ public class LayoutEditorActivity extends AppCompatActivity {
         float defaultX;
         float defaultY;
         float size;
+        boolean menuGroup;
+    }
+
+    private boolean showingMenu;
+
+    private static java.util.List<Object[]> allDefs() {
+        java.util.List<Object[]> all = new ArrayList<>();
+        for (Object[] def : DEFS) all.add(def);
+        for (Object[] def : MENU_DEFS) all.add(def);
+        return all;
     }
 
     @Override
@@ -113,7 +134,7 @@ public class LayoutEditorActivity extends AppCompatActivity {
         resetParams.leftMargin = dp(12);
         reset.setLayoutParams(resetParams);
         reset.setOnClickListener(v -> {
-            for (Object[] def : DEFS) {
+            for (Object[] def : allDefs()) {
                 int idx = (Integer) def[0];
                 setPrefValue("Touch.Btn" + idx + ".X", "0.00000");
                 setPrefValue("Touch.Btn" + idx + ".Y", "0.00000");
@@ -122,6 +143,22 @@ public class LayoutEditorActivity extends AppCompatActivity {
             layoutAll();
         });
         topBar.addView(reset);
+
+        MaterialButton toggle = new MaterialButton(this);
+        toggle.setText("MENU");
+        toggle.setCornerRadius(dp(12));
+        toggle.setBackgroundTintList(ColorStateList.valueOf(COL_SURFACE));
+        toggle.setTextColor(COL_TEXT);
+        LinearLayout.LayoutParams toggleParams =
+                new LinearLayout.LayoutParams(dp(140), dp(48));
+        toggleParams.leftMargin = dp(12);
+        toggle.setLayoutParams(toggleParams);
+        toggle.setOnClickListener(v -> {
+            showingMenu = !showingMenu;
+            toggle.setText(showingMenu ? "GAME" : "MENU");
+            applyGroupVisibility();
+        });
+        topBar.addView(toggle);
 
         FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -138,15 +175,24 @@ public class LayoutEditorActivity extends AppCompatActivity {
     }
 
     private void buildButtons() {
-        for (Object[] def : DEFS) {
+        for (Object[] def : allDefs()) {
             Holder holder = new Holder();
             holder.def = def;
+            holder.menuGroup = (Integer) def[0] >= 6 && (Integer) def[0] <= 11;
             holder.view = new ImageView(this);
             holder.view.setImageResource((Integer) def[5]);
             holder.view.setScaleType(ImageView.ScaleType.FIT_XY);
             preview.addView(holder.view, new FrameLayout.LayoutParams(1, 1));
             attachDrag(holder);
             holders.add(holder);
+        }
+        applyGroupVisibility();
+    }
+
+    private void applyGroupVisibility() {
+        for (Holder holder : holders) {
+            holder.view.setVisibility(holder.menuGroup == showingMenu
+                    ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -259,7 +305,7 @@ public class LayoutEditorActivity extends AppCompatActivity {
     private void reloadOffsets() {
         preset = getPrefInt("Touch.Layout", 0);
         offsets.clear();
-        for (Object[] def : DEFS) {
+        for (Object[] def : allDefs()) {
             int idx = (Integer) def[0];
             offsets.put(idx, new float[]{
                     getPrefFloat("Touch.Btn" + idx + ".X", 0f),
@@ -281,26 +327,55 @@ public class LayoutEditorActivity extends AppCompatActivity {
         return new File(getFilesDir(), "pd.ini");
     }
 
+    // Sectioned form ([Touch] then bare keys), as configSave writes it.
+    // Reads also accept the older full dotted form; writes use sections.
+    private static String sectionOf(String key) {
+        int dot = key.lastIndexOf('.');
+        return dot >= 0 ? key.substring(0, dot) : "";
+    }
+
+    private static String bareOf(String key) {
+        int dot = key.lastIndexOf('.');
+        return dot >= 0 ? key.substring(dot + 1) : key;
+    }
+
+    private String readPrefValueLocked(String key) {
+        File file = pdIni();
+        if (!file.exists()) return null;
+        String section = sectionOf(key);
+        String bare = bareOf(key);
+        String curSec = "";
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader(file));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    curSec = line.substring(1, line.length() - 1).trim();
+                } else if (line.startsWith(key + "=")) {
+                    return line.substring(line.indexOf('=') + 1).trim();
+                } else if (curSec.equals(section) && line.startsWith(bare + "=")) {
+                    return line.substring(line.indexOf('=') + 1).trim();
+                }
+            }
+        } catch (Exception ignored) {
+            // Missing or unreadable file: no value.
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Exception ignored) { }
+            }
+        }
+        return null;
+    }
+
     private int getPrefInt(String key, int def) {
         synchronized (PD_INI_LOCK) {
-            BufferedReader reader = null;
             try {
-                File file = pdIni();
-                if (!file.exists()) return def;
-                reader = new BufferedReader(new FileReader(file));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.startsWith(key + "=")) {
-                        return Integer.parseInt(line.substring(key.length() + 1).trim());
-                    }
-                }
+                String value = readPrefValueLocked(key);
+                if (value != null) return Integer.parseInt(value);
             } catch (Exception ignored) {
-                // Missing or unreadable file: use the default.
-            } finally {
-                if (reader != null) {
-                    try { reader.close(); } catch (Exception ignored) { }
-                }
+                // Use the default.
             }
             return def;
         }
@@ -308,24 +383,11 @@ public class LayoutEditorActivity extends AppCompatActivity {
 
     private float getPrefFloat(String key, float def) {
         synchronized (PD_INI_LOCK) {
-            BufferedReader reader = null;
             try {
-                File file = pdIni();
-                if (!file.exists()) return def;
-                reader = new BufferedReader(new FileReader(file));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.startsWith(key + "=")) {
-                        return Float.parseFloat(line.substring(key.length() + 1).trim());
-                    }
-                }
+                String value = readPrefValueLocked(key);
+                if (value != null) return Float.parseFloat(value);
             } catch (Exception ignored) {
-                // Missing or unreadable file: use the default.
-            } finally {
-                if (reader != null) {
-                    try { reader.close(); } catch (Exception ignored) { }
-                }
+                // Use the default.
             }
             return def;
         }
@@ -334,28 +396,52 @@ public class LayoutEditorActivity extends AppCompatActivity {
     private void setPrefValue(String key, String value) {
         synchronized (PD_INI_LOCK) {
             File file = pdIni();
+            String section = sectionOf(key);
+            String bare = bareOf(key);
             List<String> lines = new ArrayList<>();
-            boolean found = false;
+            List<String> raw = new ArrayList<>();
             try {
                 if (file.exists()) {
                     BufferedReader reader =
                             new BufferedReader(new FileReader(file));
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        if (line.trim().startsWith(key + "=")) {
-                            if (!found) lines.add(key + "=" + value);
-                            found = true;
-                        } else {
-                            lines.add(line);
-                        }
+                        raw.add(line);
                     }
                     reader.close();
                 }
             } catch (Exception ignored) {
-                lines.clear();
-                found = false;
+                raw.clear();
             }
-            if (!found) lines.add(key + "=" + value);
+            boolean found = false;
+            int sectionHeader = -1;
+            String curSec = "";
+            for (String line : raw) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    curSec = trimmed.substring(1, trimmed.length() - 1).trim();
+                    if (curSec.equals(section)) sectionHeader = lines.size();
+                    lines.add(line);
+                } else if (trimmed.startsWith(key + "=")) {
+                    // Old dotted form: drop it, re-added under [section].
+                } else if (curSec.equals(section) && trimmed.startsWith(bare + "=")) {
+                    if (!found) {
+                        lines.add(bare + "=" + value);
+                        found = true;
+                    }
+                } else {
+                    lines.add(line);
+                }
+            }
+            if (!found) {
+                if (sectionHeader >= 0) {
+                    lines.add(sectionHeader + 1, bare + "=" + value);
+                } else {
+                    if (!lines.isEmpty()) lines.add("");
+                    lines.add("[" + section + "]");
+                    lines.add(bare + "=" + value);
+                }
+            }
 
             File tmp = new File(getFilesDir(), "pd.ini.tmp");
             try {

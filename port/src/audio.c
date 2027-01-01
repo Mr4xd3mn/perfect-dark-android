@@ -15,6 +15,9 @@ static s32 queueLimit = 8192;
 #ifdef __ANDROID__
 /* 1 = OpenSL ES (default), 2 = AAudio, 3 = Android (AudioTrack). */
 static s32 audioDriverPref = 1;
+/* Read by the launcher activity (SDLActivity) before the window is created.
+   Registered here so configSave() keeps it instead of dropping the key. */
+static s32 androidOrientationPref = 0;
 #endif
 
 static SDL_AudioDeviceID audioOpenDevice(SDL_AudioSpec *have)
@@ -125,5 +128,6 @@ PD_CONSTRUCTOR static void audioConfigInit(void)
 	configRegisterInt("Audio.QueueLimit", &queueLimit, 0, 1 * 1024 * 1024);
 #ifdef __ANDROID__
 	configRegisterInt("Android.AudioDriver", &audioDriverPref, 0, 3);
+	configRegisterInt("Android.Orientation", &androidOrientationPref, 0, 2);
 #endif
 }

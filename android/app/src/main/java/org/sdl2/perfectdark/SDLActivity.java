@@ -122,10 +122,18 @@ public class SDLActivity extends org.libsdl.app.SDLActivity {
             reader = new java.io.BufferedReader(
                     new java.io.FileReader(new File(getFilesDir(), "pd.ini")));
             String line;
+            String curSec = "";
+            int dot = key.lastIndexOf('.');
+            String section = dot >= 0 ? key.substring(0, dot) : "";
+            String bare = dot >= 0 ? key.substring(dot + 1) : key;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
-                if (line.startsWith(key + "=")) {
-                    return Integer.parseInt(line.substring(key.length() + 1).trim());
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    curSec = line.substring(1, line.length() - 1).trim();
+                } else if (line.startsWith(key + "=")) {
+                    return Integer.parseInt(line.substring(line.indexOf('=') + 1).trim());
+                } else if (curSec.equals(section) && line.startsWith(bare + "=")) {
+                    return Integer.parseInt(line.substring(line.indexOf('=') + 1).trim());
                 }
             }
         } catch (Exception ignored) {

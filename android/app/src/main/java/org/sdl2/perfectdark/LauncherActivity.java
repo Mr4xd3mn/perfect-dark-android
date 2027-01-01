@@ -402,11 +402,11 @@ public class LauncherActivity extends AppCompatActivity {
         boolRow(content, "FOV affects zoom", "Game.Player1.FovAffectsZoom", 1);
 
         section(content, "Controller");
-        boolRow(content, "Swap sticks", "Input.Player1.SwapSticks", 1);
+        boolRow(content, "Swap sticks", "Input.Player1.Binds.SwapSticks", 1);
         divider(content);
-        boolRow(content, "Stick uses C buttons", "Input.Player1.StickCButtons", 0);
+        boolRow(content, "Stick uses C buttons", "Input.Player1.Binds.StickCButtons", 0);
         divider(content);
-        floatChoiceRow(content, "Rumble scale", "Input.Player1.RumbleScale", 0.5f,
+        floatChoiceRow(content, "Rumble scale", "Input.Player1.Binds.RumbleScale", 0.5f,
                 new String[]{"0%", "25%", "50%", "75%", "100%"},
                 new float[]{0f, 0.25f, 0.5f, 0.75f, 1.0f});
 
@@ -843,26 +843,57 @@ public class LauncherActivity extends AppCompatActivity {
         return new File(getFilesDir(), "pd.ini");
     }
 
+    // pd.ini is sectioned ([Touch] then bare keys), the way the game's
+    // configSave writes it. Reads accept that form and the older full
+    // dotted form; writes always use the sectioned form, otherwise the
+    // game reads the key back under the wrong section and ignores it.
+    private static String sectionOf(String key) {
+        int dot = key.lastIndexOf('.');
+        return dot >= 0 ? key.substring(0, dot) : "";
+    }
+
+    private static String bareOf(String key) {
+        int dot = key.lastIndexOf('.');
+        return dot >= 0 ? key.substring(dot + 1) : key;
+    }
+
+    private String readPrefValueLocked(String key) {
+        File file = pdIni();
+        if (!file.exists()) return null;
+        String section = sectionOf(key);
+        String bare = bareOf(key);
+        String curSec = "";
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader(file));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    curSec = line.substring(1, line.length() - 1).trim();
+                } else if (line.startsWith(key + "=")) {
+                    return line.substring(line.indexOf('=') + 1).trim();
+                } else if (curSec.equals(section) && line.startsWith(bare + "=")) {
+                    return line.substring(line.indexOf('=') + 1).trim();
+                }
+            }
+        } catch (Exception ignored) {
+            // Missing or unreadable file: no value.
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Exception ignored) { }
+            }
+        }
+        return null;
+    }
+
     private int getPrefInt(String key, int def) {
         synchronized (PD_INI_LOCK) {
-            BufferedReader reader = null;
             try {
-                File file = pdIni();
-                if (!file.exists()) return def;
-                reader = new BufferedReader(new FileReader(file));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.startsWith(key + "=")) {
-                        return Integer.parseInt(line.substring(key.length() + 1).trim());
-                    }
-                }
+                String value = readPrefValueLocked(key);
+                if (value != null) return Integer.parseInt(value);
             } catch (Exception ignored) {
-                // Missing or unreadable file: use the default.
-            } finally {
-                if (reader != null) {
-                    try { reader.close(); } catch (Exception ignored) { }
-                }
+                // Use the default.
             }
             return def;
         }
@@ -870,24 +901,11 @@ public class LauncherActivity extends AppCompatActivity {
 
     private float getPrefFloat(String key, float def) {
         synchronized (PD_INI_LOCK) {
-            BufferedReader reader = null;
             try {
-                File file = pdIni();
-                if (!file.exists()) return def;
-                reader = new BufferedReader(new FileReader(file));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.startsWith(key + "=")) {
-                        return Float.parseFloat(line.substring(key.length() + 1).trim());
-                    }
-                }
+                String value = readPrefValueLocked(key);
+                if (value != null) return Float.parseFloat(value);
             } catch (Exception ignored) {
-                // Missing or unreadable file: use the default.
-            } finally {
-                if (reader != null) {
-                    try { reader.close(); } catch (Exception ignored) { }
-                }
+                // Use the default.
             }
             return def;
         }
@@ -900,29 +918,56 @@ public class LauncherActivity extends AppCompatActivity {
     private void setPrefValue(String key, String value) {
         synchronized (PD_INI_LOCK) {
             File file = pdIni();
+            String section = sectionOf(key);
+            String bare = bareOf(key);
             List<String> lines = new ArrayList<>();
-            boolean found = false;
+            List<String> raw = new ArrayList<>();
             try {
                 if (file.exists()) {
                     BufferedReader reader =
                             new BufferedReader(new FileReader(file));
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        if (line.trim().startsWith(key + "=")) {
-                            if (!found) lines.add(key + "=" + value);
-                            found = true;
-                        } else {
-                            lines.add(line);
-                        }
+                        raw.add(line);
                     }
                     reader.close();
                 }
             } catch (Exception ignored) {
                 // Rewrite from scratch below.
-                lines.clear();
-                found = false;
+                raw.clear();
             }
-            if (!found) lines.add(key + "=" + value);
+            // Rebuild in sectioned form. An existing bare key under its
+            // section is replaced in place; an old dotted line is dropped
+            // and re-inserted under the right section below.
+            boolean found = false;
+            int sectionHeader = -1;
+            String curSec = "";
+            for (String line : raw) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    curSec = trimmed.substring(1, trimmed.length() - 1).trim();
+                    if (curSec.equals(section)) sectionHeader = lines.size();
+                    lines.add(line);
+                } else if (trimmed.startsWith(key + "=")) {
+                    // Old dotted form: drop it, it is re-added under [section].
+                } else if (curSec.equals(section) && trimmed.startsWith(bare + "=")) {
+                    if (!found) {
+                        lines.add(bare + "=" + value);
+                        found = true;
+                    }
+                } else {
+                    lines.add(line);
+                }
+            }
+            if (!found) {
+                if (sectionHeader >= 0) {
+                    lines.add(sectionHeader + 1, bare + "=" + value);
+                } else {
+                    if (!lines.isEmpty()) lines.add("");
+                    lines.add("[" + section + "]");
+                    lines.add(bare + "=" + value);
+                }
+            }
 
             File tmp = new File(getFilesDir(), "pd.ini.tmp");
             try {
