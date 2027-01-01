@@ -21,6 +21,7 @@
 #ifdef __ANDROID__
 #include <SDL_main.h>
 #include "android_rom.h"
+#include "touch.h"
 #endif
 
 u32 g_OsMemSize = 0;
@@ -143,6 +144,13 @@ int main(int argc, char **argv)
 
 	videoInit();
 	inputInit();
+
+#ifdef __ANDROID__
+	/* The launcher can start the game straight into the layout editor. */
+	if (sysArgCheck("--touch-edit-mode")) {
+		touchSetEditMode(1);
+	}
+#endif
 	audioInit();
 	romdataInit();
 

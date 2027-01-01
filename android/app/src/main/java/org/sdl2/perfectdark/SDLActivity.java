@@ -64,6 +64,9 @@ public class SDLActivity extends org.libsdl.app.SDLActivity {
             arguments.add("--moddir");
             arguments.add(mod.getAbsolutePath());
         }
+        if (getIntent().getBooleanExtra("touch_edit", false)) {
+            arguments.add("--touch-edit-mode");
+        }
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             arguments.add("--log");
             int testStage = getIntent().getIntExtra("test_boot_stage", -1);
@@ -97,11 +100,42 @@ public class SDLActivity extends org.libsdl.app.SDLActivity {
      * SDL locks the orientation itself when it creates the window, and it
      * decides that from the window size and the SDL_HINT_ORIENTATIONS hint.
      * On a phone that can end up following the system's auto-rotate setting,
-     * so the orientation is forced here instead.
+     * so the orientation is set here instead. The launcher's setting
+     * (Android.Orientation in pd.ini: 0 landscape, 1 sensor, 2 portrait)
+     * decides, and landscape is the default when it is not set.
      */
     private void forceLandscape() {
-        setRequestedOrientation(
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        int pref = readPdIniInt("Android.Orientation", 0);
+        int orientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        if (pref == 1) {
+            orientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR;
+        } else if (pref == 2) {
+            orientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        }
+        setRequestedOrientation(orientation);
+    }
+
+    /** Reads one integer setting from pd.ini in the app's files directory. */
+    private int readPdIniInt(String key, int def) {
+        java.io.BufferedReader reader = null;
+        try {
+            reader = new java.io.BufferedReader(
+                    new java.io.FileReader(new File(getFilesDir(), "pd.ini")));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                if (line.startsWith(key + "=")) {
+                    return Integer.parseInt(line.substring(key.length() + 1).trim());
+                }
+            }
+        } catch (Exception ignored) {
+            // No pd.ini yet, or not a number: use the default.
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Exception ignored) { }
+            }
+        }
+        return def;
     }
 
     /**

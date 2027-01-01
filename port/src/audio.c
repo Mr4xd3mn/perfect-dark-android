@@ -12,6 +12,10 @@ static u32 nextSize = 0;
 
 static s32 bufferSize = 512;
 static s32 queueLimit = 8192;
+#ifdef __ANDROID__
+/* 1 = OpenSL ES (default), 2 = AAudio, 3 = Android (AudioTrack). */
+static s32 audioDriverPref = 1;
+#endif
 
 static SDL_AudioDeviceID audioOpenDevice(SDL_AudioSpec *have)
 {
@@ -35,11 +39,20 @@ s32 audioInit(void)
 	 * SDL's AAudio driver writes buffers with a 1 ms timeout and drops
 	 * whatever does not fit, which comes out as crackling on some devices
 	 * (the Retroid Pocket 6, for one). The OpenSL ES driver queues buffers
-	 * and waits for each one to finish instead, so nothing is dropped.
-	 * Fall back to the default driver if OpenSL ES is not available.
+	 * and waits for each one to finish instead, so nothing is dropped, so
+	 * it is the default here. The launcher's settings can pick another
+	 * driver (Android.AudioDriver in pd.ini); if the chosen one cannot be
+	 * initialised or cannot open a device, fall back to SDL's default
+	 * driver order.
 	 */
-	if (SDL_AudioInit("openslES") != 0) {
-		sysLogPrintf(LOG_WARNING, "openslES audio driver unavailable (%s), using the default driver", SDL_GetError());
+	const char *driverName = "openslES";
+	if (audioDriverPref == 2) {
+		driverName = "AAudio";
+	} else if (audioDriverPref == 3) {
+		driverName = "android";
+	}
+	if (SDL_AudioInit(driverName) != 0) {
+		sysLogPrintf(LOG_WARNING, "%s audio driver unavailable (%s), using the default driver", driverName, SDL_GetError());
 		if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
 			sysLogPrintf(LOG_ERROR, "SDL audio init error: %s", SDL_GetError());
 			return -1;
@@ -110,4 +123,7 @@ PD_CONSTRUCTOR static void audioConfigInit(void)
 {
 	configRegisterInt("Audio.BufferSize", &bufferSize, 0, 1 * 1024 * 1024);
 	configRegisterInt("Audio.QueueLimit", &queueLimit, 0, 1 * 1024 * 1024);
+#ifdef __ANDROID__
+	configRegisterInt("Android.AudioDriver", &audioDriverPref, 0, 3);
+#endif
 }
