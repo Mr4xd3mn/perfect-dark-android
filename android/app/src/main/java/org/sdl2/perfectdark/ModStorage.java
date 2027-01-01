@@ -7,26 +7,58 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** Imports a SAF tree into a private snapshot usable by the C filesystem. */
+/**
+ * Imports SAF trees into private snapshots usable by the C filesystem.
+ *
+ * Several mods can be installed at once. Each import stays as its own
+ * snapshot; the enabled ones are copied into one merged directory, in list
+ * order, which is what the game is started with. Disabling a mod rebuilds
+ * the merged directory without it.
+ */
 final class ModStorage {
     private static final String PREFS = "mods";
     private static final String ACTIVE = "active";
     private static final String LABEL = "label";
+    private static final String IDS = "ids";
+    private static final String ENABLED = "enabled";
+    private static final String MERGED = "merged";
+    private static final String LABEL_PREFIX = "label_";
     private static final long MAX_BYTES = 2L * 1024 * 1024 * 1024;
     private static final int MAX_ENTRIES = 20000;
     private static final int MAX_DEPTH = 32;
 
     private ModStorage() {}
 
+    /** One installed mod: its snapshot directory, label and enabled state. */
+    static final class ModEntry {
+        final String id;
+        final String label;
+        final boolean enabled;
+
+        ModEntry(String id, String label, boolean enabled) {
+            this.id = id;
+            this.label = label;
+            this.enabled = enabled;
+        }
+    }
+
     static File activeDirectory(Context context) {
-        return validatedDirectory(context, preferences(context).getString(ACTIVE, ""));
+        SharedPreferences prefs = preferences(context);
+        File merged = validatedDirectory(context, prefs.getString(MERGED, ""));
+        if (merged != null) return merged;
+        // Before the first rebuild after upgrading, the old single selection
+        // is still the active one.
+        return validatedDirectory(context, prefs.getString(ACTIVE, ""));
     }
 
     static File validatedDirectory(Context context, String name) {
@@ -36,11 +68,214 @@ final class ModStorage {
     }
 
     static String activeLabel(Context context) {
-        return preferences(context).getString(LABEL, "Imported mod");
+        List<ModEntry> enabled = new ArrayList<>();
+        for (ModEntry entry : listMods(context)) {
+            if (entry.enabled) enabled.add(entry);
+        }
+        if (enabled.isEmpty()) {
+            return preferences(context).getString(LABEL, "Imported mod");
+        }
+        if (enabled.size() == 1) return enabled.get(0).label;
+        return enabled.get(0).label + " +" + (enabled.size() - 1) + " more";
     }
 
-    static boolean disable(Context context) {
-        return preferences(context).edit().remove(ACTIVE).remove(LABEL).commit();
+    /** Disables every mod. Kept for the test runners. */
+    static synchronized boolean disable(Context context) {
+        try {
+            String oldMerged = preferences(context).getString(MERGED, "");
+            buildMerged(context, listMods(context), new HashSet<>());
+            preferences(context).edit()
+                    .putString(ENABLED, "")
+                    .remove(MERGED)
+                    .remove(ACTIVE)
+                    .remove(LABEL)
+                    .commit();
+            deleteSnapshot(root(context), new File(root(context), oldMerged));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static synchronized List<ModEntry> listMods(Context context) {
+        SharedPreferences prefs = preferences(context);
+        List<String> ids = split(prefs.getString(IDS, ""));
+        if (ids.isEmpty()) {
+            // Migrate the old single-selection layout.
+            String legacy = prefs.getString(ACTIVE, "");
+            if (validatedDirectory(context, legacy) != null) {
+                prefs.edit()
+                        .putString(IDS, legacy)
+                        .putString(ENABLED, legacy)
+                        .putString(LABEL_PREFIX + legacy,
+                                prefs.getString(LABEL, "Imported mod"))
+                        .commit();
+                ids.add(legacy);
+            }
+        }
+        Set<String> enabled = new HashSet<>(split(prefs.getString(ENABLED, "")));
+        List<ModEntry> result = new ArrayList<>();
+        for (String id : ids) {
+            if (validatedDirectory(context, id) == null) continue;
+            result.add(new ModEntry(id,
+                    prefs.getString(LABEL_PREFIX + id, "Imported mod"),
+                    enabled.contains(id)));
+        }
+        return result;
+    }
+
+    /** Enables or disables one mod, then rebuilds the merged directory. */
+    static synchronized boolean setEnabled(Context context, String id, boolean on) {
+        List<ModEntry> mods = listMods(context);
+        Set<String> enabled = new HashSet<>();
+        for (ModEntry entry : mods) {
+            if (entry.enabled || (on && entry.id.equals(id))) {
+                if (!on && entry.id.equals(id)) continue;
+                enabled.add(entry.id);
+            }
+        }
+        return rebuild(context, mods, enabled);
+    }
+
+    /** Removes one mod entirely, then rebuilds the merged directory. */
+    static synchronized boolean removeMod(Context context, String id) {
+        List<ModEntry> mods = listMods(context);
+        List<ModEntry> kept = new ArrayList<>();
+        Set<String> enabled = new HashSet<>();
+        for (ModEntry entry : mods) {
+            if (entry.id.equals(id)) continue;
+            kept.add(entry);
+            if (entry.enabled) enabled.add(entry.id);
+        }
+        if (!rebuild(context, kept, enabled)) return false;
+        SharedPreferences.Editor editor = preferences(context).edit()
+                .putString(IDS, joinIds(kept))
+                .remove(LABEL_PREFIX + id);
+        for (ModEntry entry : kept) {
+            editor.putString(LABEL_PREFIX + entry.id, entry.label);
+        }
+        editor.commit();
+        File dir = validatedDirectory(context, id);
+        if (dir != null) deleteSnapshot(root(context), dir);
+        return true;
+    }
+
+    /**
+     * Builds the merged directory for the given enabled set and makes it the
+     * active one. The preference lists are the caller's to commit, except
+     * for the enabled set itself, which is written here.
+     */
+    private static boolean rebuild(Context context, List<ModEntry> mods,
+                                   Set<String> enabled) {
+        try {
+            String oldMerged = preferences(context).getString(MERGED, "");
+            String merged = buildMerged(context, mods, enabled);
+            SharedPreferences.Editor editor = preferences(context).edit()
+                    .putString(ENABLED, joinIdList(enabledIdsInOrder(mods, enabled)))
+                    .remove(ACTIVE)
+                    .remove(LABEL);
+            if (merged != null) {
+                editor.putString(MERGED, merged);
+            } else {
+                editor.remove(MERGED);
+            }
+            if (!editor.commit()) return false;
+            if (oldMerged != null && !oldMerged.isEmpty() && !oldMerged.equals(merged)) {
+                deleteSnapshot(root(context), new File(root(context), oldMerged));
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static List<String> enabledIdsInOrder(List<ModEntry> mods, Set<String> enabled) {
+        List<String> result = new ArrayList<>();
+        for (ModEntry entry : mods) {
+            if (enabled.contains(entry.id)) result.add(entry.id);
+        }
+        return result;
+    }
+
+    private static List<String> split(String value) {
+        List<String> result = new ArrayList<>();
+        if (value == null || value.isEmpty()) return result;
+        for (String part : value.split(",")) {
+            if (!part.isEmpty()) result.add(part);
+        }
+        return result;
+    }
+
+    private static String joinIds(List<ModEntry> mods) {
+        StringBuilder out = new StringBuilder();
+        for (ModEntry entry : mods) {
+            if (out.length() > 0) out.append(',');
+            out.append(entry.id);
+        }
+        return out.toString();
+    }
+
+    private static String joinIdList(List<String> ids) {
+        StringBuilder out = new StringBuilder();
+        for (String id : ids) {
+            if (out.length() > 0) out.append(',');
+            out.append(id);
+        }
+        return out.toString();
+    }
+
+    /**
+     * Copies the enabled snapshots into a fresh directory, in list order.
+     * Later mods overwrite earlier ones. Returns its name, or null when
+     * nothing is enabled.
+     */
+    private static String buildMerged(Context context, List<ModEntry> mods,
+                                        Set<String> enabled) throws IOException {
+        List<ModEntry> active = new ArrayList<>();
+        for (ModEntry entry : mods) {
+            if (enabled.contains(entry.id)) active.add(entry);
+        }
+        if (active.isEmpty()) return null;
+
+        File parent = root(context);
+        if (!parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Could not create mod storage.");
+        }
+        File staging = new File(parent, "mod-" + UUID.randomUUID());
+        if (!staging.mkdir()) throw new IOException("Could not create mod folder.");
+        try {
+            for (ModEntry entry : active) {
+                File source = validatedDirectory(context, entry.id);
+                if (source != null) copyTree(source, staging);
+            }
+        } catch (IOException e) {
+            deleteSnapshot(parent, staging);
+            throw e;
+        }
+        return staging.getName();
+    }
+
+    private static void copyTree(File source, File destination) throws IOException {
+        File[] children = source.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            File target = new File(destination, child.getName());
+            if (child.isDirectory()) {
+                if (!target.isDirectory() && !target.mkdirs()) {
+                    throw new IOException("Could not create folder: " + child.getName());
+                }
+                copyTree(child, target);
+            } else {
+                try (InputStream in = new FileInputStream(child);
+                     FileOutputStream out = new FileOutputStream(target)) {
+                    byte[] buffer = new byte[65536];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, count);
+                    }
+                }
+            }
+        }
     }
 
     private static SharedPreferences preferences(Context context) {
@@ -51,14 +286,14 @@ final class ModStorage {
         return new File(context.getFilesDir(), "mods");
     }
 
-    static void importTree(Context context, Uri tree) throws IOException {
+    static synchronized void importTree(Context context, Uri tree) throws IOException {
         File parent = root(context);
         if (!parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("Could not create mod storage.");
         }
         File staging = new File(parent, "mod-" + UUID.randomUUID());
         if (!staging.mkdir()) throw new IOException("Could not create mod folder.");
-        boolean activated = false;
+        boolean stored = false;
         try {
             String id = DocumentsContract.getTreeDocumentId(tree);
             Import operation = new Import(context, tree, staging);
@@ -69,17 +304,34 @@ final class ModStorage {
                         + "textures, animations, sequences or segs. Extract ZIP files first.");
             }
             String label = documentName(context, tree, id);
-            // Publish only after every file has been copied. The old selection
-            // remains usable if the provider fails or the device runs out of space.
-            if (!preferences(context).edit().putString(ACTIVE, staging.getName())
-                    .putString(LABEL, label).commit()) {
+
+            // Add the new snapshot to the list, enabled, then rebuild the
+            // merged directory including it. Nothing is committed until the
+            // merge succeeds, so a failure leaves the previous selection
+            // untouched.
+            List<ModEntry> mods = listMods(context);
+            mods.add(new ModEntry(staging.getName(), label, true));
+            Set<String> enabled = new HashSet<>();
+            for (ModEntry entry : mods) {
+                if (entry.enabled) enabled.add(entry.id);
+            }
+            String merged = buildMerged(context, mods, enabled);
+            SharedPreferences.Editor editor = preferences(context).edit()
+                    .putString(IDS, joinIds(mods))
+                    .putString(ENABLED, joinIdList(enabledIdsInOrder(mods, enabled)))
+                    .putString(LABEL_PREFIX + staging.getName(), label)
+                    .remove(ACTIVE)
+                    .remove(LABEL);
+            if (merged != null) {
+                editor.putString(MERGED, merged);
+            }
+            if (!editor.commit()) {
                 throw new IOException("Could not save the mod selection.");
             }
-            activated = true;
+            stored = true;
         } finally {
-            if (!activated) deleteSnapshot(parent, staging);
+            if (!stored) deleteSnapshot(parent, staging);
         }
-        // Old copies can be removed now; this runs before the game is started.
         cleanup(context);
     }
 
@@ -100,13 +352,21 @@ final class ModStorage {
         return "Imported mod";
     }
 
-    static void cleanup(Context context) {
+    static synchronized void cleanup(Context context) {
         File parent = root(context);
-        File active = activeDirectory(context);
         File[] snapshots = parent.listFiles();
         if (snapshots == null) return;
+        Set<String> keep = new HashSet<>();
+        for (ModEntry entry : listMods(context)) {
+            keep.add(entry.id);
+        }
+        String merged = preferences(context).getString(MERGED, "");
+        if (merged != null && !merged.isEmpty()) keep.add(merged);
+        String legacy = preferences(context).getString(ACTIVE, "");
+        if (legacy != null && !legacy.isEmpty()) keep.add(legacy);
         for (File snapshot : snapshots) {
-            if (!snapshot.equals(active) && snapshot.getName().startsWith("mod-")) {
+            if (!keep.contains(snapshot.getName())
+                    && snapshot.getName().startsWith("mod-")) {
                 deleteSnapshot(parent, snapshot);
             }
         }

@@ -25,8 +25,8 @@ android {
         applicationId "org.sdl2.perfectdark"
         minSdk 24
         targetSdk 34
-        versionCode 5
-        versionName "1.3.1"
+        versionCode 6
+        versionName "2.0"
         testInstrumentationRunner "org.sdl2.perfectdark.ModTestRunner"
 
         // Perfect Dark requires a gamepad-capable device; keep requirements minimal.
@@ -81,5 +81,9 @@ android {
     }
 }
 
-// Both the launcher and SDL use platform Activities; no AndroidX UI runtime
-// is needed for the folder picker or mod import.
+dependencies {
+    implementation 'com.google.android.material:material:1.12.0'
+}
+
+// The launcher uses Material 3 components (bottom navigation, switches,
+// cards). The game activity itself stays on the platform fullscreen theme.

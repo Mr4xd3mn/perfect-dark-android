@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Sliders: three tracks with a knob each. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,5h9v2H3zM16,5h5v2h-5zM3,11h3v2H3zM10,11h11v2H10zM3,17h11v2H3zM18,17h3v2h-3z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14,3.2a2.8,2.8 0,1 1,0 5.6a2.8,2.8 0,1 1,0 -5.6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M8,9.2a2.8,2.8 0,1 1,0 5.6a2.8,2.8 0,1 1,0 -5.6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16,15.2a2.8,2.8 0,1 1,0 5.6a2.8,2.8 0,1 1,0 -5.6z" />
+</vector>

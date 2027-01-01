@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launcher theme: Material 3 dark, tuned to the port's colours.
+         Only the launcher activity uses it; the game keeps the platform
+         fullscreen theme. -->
+    <style name="Theme.PerfectDark" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#2EE06F</item>
+        <item name="colorOnPrimary">#0B120E</item>
+        <item name="colorSecondary">#8A94A3</item>
+        <item name="colorOnSecondary">#101418</item>
+        <item name="colorSurface">#14181D</item>
+        <item name="colorOnSurface">#E8EDF2</item>
+        <item name="colorSurfaceVariant">#1C2129</item>
+        <item name="colorOnSurfaceVariant">#9AA5B1</item>
+        <item name="colorOutline">#39424E</item>
+        <item name="colorError">#FF6B60</item>
+        <item name="android:windowBackground">#101418</item>
+        <item name="android:statusBarColor">#101418</item>
+        <item name="android:navigationBarColor">#101418</item>
+    </style>
+</resources>

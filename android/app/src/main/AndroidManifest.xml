@@ -43,10 +43,18 @@
             android:process=":game" />
 
         <activity
-            android:name="org.sdl2.perfectdark.LauncherActivity"
-            android:label="@string/app_name"
+            android:name="org.sdl2.perfectdark.LayoutEditorActivity"
+            android:theme="@style/Theme.PerfectDark"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:screenOrientation="sensorLandscape"
+            android:exported="false" />
+
+        <activity
+            android:name="org.sdl2.perfectdark.LauncherActivity"
+            android:theme="@style/Theme.PerfectDark"
+            android:label="@string/app_name"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:screenOrientation="portrait"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
