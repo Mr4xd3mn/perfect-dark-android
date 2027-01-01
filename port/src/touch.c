@@ -29,6 +29,10 @@
 #include <GLES2/gl2.h>
 #include <PR/os_thread.h>
 #include <PR/os_cont.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "external/stb_image.h"
+#include "touch_icons.h"
 #endif
 
 #include "platform.h"
@@ -225,6 +229,7 @@ static s32 g_MenuAccept = 0;
 
 static s32 g_TouchEnabled = 1;
 static s32 g_ShowGamepad = 1;
+static s32 g_ButtonIcons = 1;
 static s32 g_ShowZones = 0;
 static s32 g_Haptics = 1;
 static f32 g_OverlayOpacity = 0.75f;
@@ -254,6 +259,8 @@ s32 touchGetEnabled(void)        { return g_TouchEnabled; }
 void touchSetEnabled(s32 v)      { g_TouchEnabled = !!v; }
 s32 touchGetShowGamepad(void)    { return g_ShowGamepad; }
 void touchSetShowGamepad(s32 v)  { g_ShowGamepad = !!v; }
+s32 touchGetButtonIcons(void)    { return g_ButtonIcons; }
+void touchSetButtonIcons(s32 v)  { g_ButtonIcons = !!v; }
 s32 touchGetShowZones(void)      { return g_ShowZones; }
 void touchSetShowZones(s32 v)    { g_ShowZones = !!v; }
 s32 touchGetHaptics(void)        { return g_Haptics; }
@@ -291,6 +298,7 @@ PD_CONSTRUCTOR static void touchConfigInit(void)
 {
 	configRegisterInt("Touch.Enabled", &g_TouchEnabled, 0, 1);
 	configRegisterInt("Touch.ShowGamepad", &g_ShowGamepad, 0, 1);
+	configRegisterInt("Touch.ButtonIcons", &g_ButtonIcons, 0, 1);
 	configRegisterInt("Touch.ShowZones", &g_ShowZones, 0, 1);
 	configRegisterInt("Touch.Haptics", &g_Haptics, 0, 1);
 	configRegisterInt("Touch.Layout", &g_Layout, 0, 2);
@@ -314,6 +322,13 @@ PD_CONSTRUCTOR static void touchConfigInit(void)
 /* ------------------------------------------------------------------ */
 
 static GLuint g_Shader = 0;
+static GLuint g_IconShader = 0;
+static GLuint g_IconTex = 0;
+static GLint g_IconLocProj = -1;
+static GLint g_IconLocPos = -1;
+static GLint g_IconLocUV = -1;
+static GLint g_IconLocColor = -1;
+static GLint g_IconLocTex = -1;
 static GLint g_LocProj = -1;
 static GLint g_LocPos = -1;
 static GLint g_LocColor = -1;
@@ -1110,6 +1125,17 @@ static const char *g_FragmentSrc =
 	"  gl_FragColor = vec4(vColor.rgb, vColor.a * c.a);\n"
 	"}\n";
 
+/* Same again, but multiplies the texture colour in: for the button artwork. */
+static const char *g_IconFragmentSrc =
+	"precision mediump float;\n"
+	"uniform sampler2D uTex;\n"
+	"varying vec2 vUV;\n"
+	"varying vec4 vColor;\n"
+	"void main() {\n"
+	"  vec4 c = texture2D(uTex, vUV);\n"
+	"  gl_FragColor = vec4(vColor.rgb * c.rgb, vColor.a * c.a);\n"
+	"}\n";
+
 static GLuint touchCompileShader(GLenum type, const char *src)
 {
 	GLuint shader = glCreateShader(type);
@@ -1206,6 +1232,21 @@ typedef struct {
 static TouchVertex g_Verts[8192];
 static s32 g_VertCount = 0;
 
+/* Button artwork verts, drawn with the atlas texture in a second pass. */
+static TouchVertex g_IconVerts[512];
+static s32 g_IconVertCount = 0;
+
+static inline void touchIconVertex(f32 x, f32 y, f32 u, f32 v, f32 r, f32 g, f32 b, f32 a)
+{
+	if (g_IconVertCount >= (s32)(sizeof(g_IconVerts) / sizeof(g_IconVerts[0]))) {
+		return;
+	}
+	TouchVertex *vert = &g_IconVerts[g_IconVertCount++];
+	vert->x = x; vert->y = y;
+	vert->u = u; vert->v = v;
+	vert->r = r; vert->g = g; vert->b = b; vert->a = a;
+}
+
 static inline void touchVertex(f32 x, f32 y, f32 u, f32 v, f32 r, f32 g, f32 b, f32 a)
 {
 	if (g_VertCount >= (s32)(sizeof(g_Verts) / sizeof(g_Verts[0]))) {
@@ -1275,9 +1316,72 @@ static void touchArrow(f32 cx, f32 cy, f32 rad, s32 dir, f32 r, f32 g, f32 b, f3
 	const f32 rx = cx - dx * rad * 0.45f - px * rad * 0.65f;
 	const f32 ry = cy - dy * rad * 0.45f - py * rad * 0.65f;
 
-	touchVertex(tipx, tipy, 0.5f, 0.5f, r, g, b, a);
-	touchVertex(lx, ly, 0.5f, 0.5f, r, g, b, a);
-	touchVertex(rx, ry, 0.5f, 0.5f, r, g, b, a);
+	/* UV at the disc texture's centre, where it is fully opaque. */
+	touchVertex(tipx, tipy, 0.25f, 0.5f, r, g, b, a);
+	touchVertex(lx, ly, 0.25f, 0.5f, r, g, b, a);
+	touchVertex(rx, ry, 0.25f, 0.5f, r, g, b, a);
+}
+
+/*
+ * Which atlas cell a button uses, or -1 if it has no artwork.
+ *
+ * Atlas order: fire, action, switch, aim / pause, alt, back, ok /
+ * reload, up, down, left / right, knob. The knob is not a button; it is
+ * the movement stick's thumb piece.
+ */
+static s32 touchIconCell(s32 btn)
+{
+	switch (btn) {
+	case BTN_Z:         return 0;
+	case BTN_A:         return 1;
+	case BTN_B:         return 2;
+	case BTN_R:         return 3;
+	case BTN_START:     return 4;
+	case BTN_L:         return 5;
+	case BTN_MENU_BACK: return 6;
+	case BTN_MENU_OK:   return 7;
+	case BTN_RELOAD:    return 8;
+	case BTN_MENU_UP:   return 9;
+	case BTN_MENU_DOWN: return 10;
+	case BTN_MENU_LEFT: return 11;
+	case BTN_MENU_RIGHT: return 12;
+	default:            return -1;
+	}
+}
+
+#define TOUCH_ICON_KNOB_CELL 13
+
+/* One atlas cell, drawn as a textured quad into the icon pass. */
+static void touchIconQuadCell(s32 cell, f32 cx, f32 cy, f32 hw, f32 hh, f32 tint, f32 a)
+{
+	if (cell < 0 || !g_IconTex) {
+		return;
+	}
+
+	const f32 u0 = (f32)(cell % TOUCH_ICON_COLS) / (f32)TOUCH_ICON_COLS;
+	const f32 u1 = u0 + 1.f / (f32)TOUCH_ICON_COLS;
+	/* The atlas is flipped when it is generated, so row 0 is at the top. */
+	const s32 row = TOUCH_ICON_ROWS - 1 - (cell / TOUCH_ICON_COLS);
+	const f32 v0 = (f32)row / (f32)TOUCH_ICON_ROWS;
+	const f32 v1 = v0 + 1.f / (f32)TOUCH_ICON_ROWS;
+
+	touchIconVertex(cx - hw, cy - hh, u0, v1, tint, tint, tint, a);
+	touchIconVertex(cx + hw, cy - hh, u1, v1, tint, tint, tint, a);
+	touchIconVertex(cx + hw, cy + hh, u1, v0, tint, tint, tint, a);
+
+	touchIconVertex(cx - hw, cy - hh, u0, v1, tint, tint, tint, a);
+	touchIconVertex(cx + hw, cy + hh, u1, v0, tint, tint, tint, a);
+	touchIconVertex(cx - hw, cy + hh, u0, v0, tint, tint, tint, a);
+}
+
+static void touchIconQuad(s32 btn, f32 cx, f32 cy, f32 hw, f32 hh, f32 tint, f32 a)
+{
+	touchIconQuadCell(touchIconCell(btn), cx, cy, hw, hh, tint, a);
+}
+
+static s32 touchUseIcons(void)
+{
+	return g_ButtonIcons && g_IconTex != 0;
 }
 
 /*
@@ -1441,6 +1545,54 @@ void touchInit(void)
 		glBindTexture(GL_TEXTURE_2D, 0);
 	}
 
+	/*
+	 * The button artwork: one atlas texture decoded from the embedded PNG,
+	 * and a shader variant that multiplies the texel colour in. If either
+	 * fails the overlay falls back to the drawn discs and letter labels.
+	 */
+	{
+		GLuint ivs = touchCompileShader(GL_VERTEX_SHADER, g_VertexSrc);
+		GLuint ifs = touchCompileShader(GL_FRAGMENT_SHADER, g_IconFragmentSrc);
+		if (ivs && ifs) {
+			g_IconShader = glCreateProgram();
+			glAttachShader(g_IconShader, ivs);
+			glAttachShader(g_IconShader, ifs);
+			glLinkProgram(g_IconShader);
+			GLint ok2 = 0;
+			glGetProgramiv(g_IconShader, GL_LINK_STATUS, &ok2);
+			if (ok2) {
+				g_IconLocProj = glGetUniformLocation(g_IconShader, "uProj");
+				g_IconLocPos = glGetAttribLocation(g_IconShader, "aPos");
+				g_IconLocUV = glGetAttribLocation(g_IconShader, "aUV");
+				g_IconLocColor = glGetAttribLocation(g_IconShader, "aColor");
+				g_IconLocTex = glGetUniformLocation(g_IconShader, "uTex");
+			} else {
+				glDeleteProgram(g_IconShader);
+				g_IconShader = 0;
+			}
+		}
+		if (ivs) glDeleteShader(ivs);
+		if (ifs) glDeleteShader(ifs);
+	}
+
+	if (g_IconShader) {
+		int iw = 0, ih = 0, ic = 0;
+		unsigned char *pixels = stbi_load_from_memory(g_TouchIconsPng, (int)g_TouchIconsPngLen, &iw, &ih, &ic, 4);
+		if (pixels) {
+			glGenTextures(1, &g_IconTex);
+			glBindTexture(GL_TEXTURE_2D, g_IconTex);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, iw, ih, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			stbi_image_free(pixels);
+		} else {
+			sysLogPrintf(LOG_ERROR, "touch: could not decode the button artwork");
+		}
+	}
+
 	/* Vertex buffer for the overlay geometry. */
 	glGenBuffers(1, &g_Vbo);
 
@@ -1517,6 +1669,7 @@ void touchRenderOverlay(void)
 	};
 
 	g_VertCount = 0;
+	g_IconVertCount = 0;
 
 	const f32 alpha = g_OverlayOpacity;
 	const f32 minDim = touchMinDim();
@@ -1538,19 +1691,28 @@ void touchRenderOverlay(void)
 		 */
 		const f32 knobX = ox + g_StickX * radius * 0.55f;
 		const f32 knobY = oy - g_StickY * radius * 0.55f;
-		/* A soft shadow under the stick, then the ring, then the knob. */
+		/* A soft shadow under the stick, then the ring, then the knob.
+		   Dark knob with a pale rim, to match the button artwork. */
 		touchSoftRing(ox, oy + radius * 0.06f, radius * 1.02f, 0.f, 0.f, 0.f, alpha * 0.30f);
-		touchSoftRing(ox, oy, radius * 1.0f, 0.80f, 0.88f, 1.0f, alpha * 0.75f);
-		touchDisc(knobX, knobY + radius * 0.04f, radius * 0.28f, 0.f, 0.f, 0.f, alpha * 0.35f);
-		touchDisc(knobX, knobY - radius * 0.04f, radius * 0.25f, 0.85f, 0.90f, 1.0f, alpha * 0.95f);
+		touchSoftRing(ox, oy, radius * 1.0f, 0.62f, 0.70f, 0.82f, alpha * 0.80f);
+		if (!touchUseIcons()) {
+			touchDisc(knobX, knobY + radius * 0.04f, radius * 0.28f, 0.f, 0.f, 0.f, alpha * 0.35f);
+		}
+		if (touchUseIcons()) {
+			touchIconQuadCell(TOUCH_ICON_KNOB_CELL, knobX, knobY - radius * 0.04f,
+				radius * 0.28f, radius * 0.28f, 0.95f, alpha * 0.98f);
+		} else {
+			touchDisc(knobX, knobY - radius * 0.04f, radius * 0.25f, 0.14f, 0.16f, 0.19f, alpha * 0.95f);
+			touchSoftRing(knobX, knobY - radius * 0.04f, radius * 0.24f, 1.f, 1.f, 1.f, alpha * 0.55f);
+		}
 	}
 
 	/* The zone hints, when enabled. */
 	if (g_ShowZones && !inMenu) {
 		touchSoftRing((f32)w * 0.25f, (f32)h * 0.72f, minDim * 0.13f * g_StickSize,
-			0.6f, 0.7f, 0.9f, alpha * 0.30f);
+			0.62f, 0.70f, 0.82f, alpha * 0.25f);
 		touchSoftRing((f32)w * 0.78f, (f32)h * 0.72f, minDim * 0.13f * g_StickSize,
-			0.9f, 0.7f, 0.6f, alpha * 0.30f);
+			0.62f, 0.70f, 0.82f, alpha * 0.25f);
 	}
 
 	/* Buttons, drawn back to front so the bigger ones sit on top. */
@@ -1569,7 +1731,12 @@ void touchRenderOverlay(void)
 			/* The first pass draws the shadows, the second the buttons. */
 			if (b->shoulder) {
 				if (pass == 0) {
-					touchRect(x, y + unit * 0.10f, r * 1.75f, r * 0.70f, 0.f, 0.f, 0.f, alpha * 0.32f);
+					if (!(touchUseIcons() && touchIconCell(i) >= 0)) {
+						touchRect(x, y + unit * 0.10f, r * 1.75f, r * 0.70f, 0.f, 0.f, 0.f, alpha * 0.32f);
+					}
+				} else if (touchUseIcons() && touchIconCell(i) >= 0) {
+					touchIconQuad(i, x, y - r * 0.12f, r * 1.45f, r * 0.93f,
+						pressed ? 1.f : 0.82f, pressed ? 1.f : alpha * 0.95f);
 				} else {
 					touchRect(x, y, r * 1.70f, r * 0.62f, b->r * 0.45f, b->g * 0.45f, b->b * 0.45f, alpha);
 					touchRect(x, y - r * 0.12f, r * 1.60f, r * 0.45f, b->r, b->g, b->b, pressed ? 1.f : alpha * 0.92f);
@@ -1578,15 +1745,29 @@ void touchRenderOverlay(void)
 				/* A direction pad, drawn as a disc with an arrow on it. */
 				const s32 dir = i - BTN_MENU_UP; /* 0 = up, 1 = down, 2 = left, 3 = right */
 				if (pass == 0) {
-					touchDisc(x, y + unit * 0.12f, r * 1.04f, 0.f, 0.f, 0.f, alpha * 0.32f);
+					if (!(touchUseIcons() && touchIconCell(i) >= 0)) {
+						touchDisc(x, y + unit * 0.12f, r * 1.04f, 0.f, 0.f, 0.f, alpha * 0.32f);
+					}
+				} else if (touchUseIcons() && touchIconCell(i) >= 0) {
+					touchIconQuad(i, x, y, r * 1.03f, r * 1.03f,
+						pressed ? 1.f : 0.82f, pressed ? 1.f : alpha * 0.95f);
 				} else {
-					touchDisc(x, y, r, b->r * 0.30f, b->g * 0.30f, b->b * 0.30f, alpha * 0.80f);
-					touchSoftRing(x, y, r * 0.98f, 1.f, 1.f, 1.f, alpha * 0.22f);
-					touchArrow(x, y, r * 0.55f, dir, b->r, b->g, b->b, pressed ? 1.f : alpha);
+					/* Same dark disc and white glyph as the artwork buttons. */
+					touchDisc(x, y, r * 1.04f, 0.14f, 0.16f, 0.19f, alpha * 0.85f);
+					touchSoftRing(x, y, r * 1.02f, 0.81f, 0.91f, 1.f, alpha * 0.55f);
+					touchDisc(x, y, r * 0.92f, 0.14f, 0.16f, 0.19f, pressed ? 1.f : alpha * 0.85f);
+					touchArrow(x, y, r * 0.55f, dir, 1.f, 1.f, 1.f, pressed ? 1.f : alpha);
 				}
 			} else if (pass == 0) {
-				/* Drop shadow. */
-				touchDisc(x, y + unit * 0.14f, r * 1.06f, 0.f, 0.f, 0.f, alpha * 0.35f);
+				/* Drop shadow. The artwork already carries one, so the
+				   drawn shadow disc behind it would just double up. */
+				if (!(touchUseIcons() && touchIconCell(i) >= 0)) {
+					touchDisc(x, y + unit * 0.14f, r * 1.06f, 0.f, 0.f, 0.f, alpha * 0.35f);
+				}
+			} else if (touchUseIcons() && touchIconCell(i) >= 0) {
+				/* The artwork carries its own disc and icon. */
+				touchIconQuad(i, x, y, r * 1.03f, r * 1.03f,
+					pressed ? 1.f : 0.82f, pressed ? 1.f : alpha * 0.95f);
 			} else {
 				/* Dark base, bright rim, then the coloured face. */
 				touchDisc(x, y, r * 1.04f, b->r * 0.25f, b->g * 0.25f, b->b * 0.25f, alpha * 0.85f);
@@ -1599,7 +1780,7 @@ void touchRenderOverlay(void)
 			}
 
 			if (g_ShowGamepad || b->inMenu) {
-				if (!b->shoulder) {
+				if (!b->shoulder && !(touchUseIcons() && touchIconCell(i) >= 0)) {
 					const f32 scale = r * 0.17f;
 					const f32 tw = touchTextWidth(scale, b->label);
 					const f32 tx = x - tw * 0.5f;
@@ -1670,6 +1851,25 @@ void touchRenderOverlay(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
 	glDrawArrays(GL_TRIANGLES, 0, g_VertCount);
+
+	/* The button artwork, on top of the drawn discs and shadows. */
+	if (g_IconVertCount > 0 && g_IconShader && g_IconTex) {
+		glBufferData(GL_ARRAY_BUFFER, sizeof(TouchVertex) * (size_t)g_IconVertCount, g_IconVerts, GL_STREAM_DRAW);
+
+		glEnableVertexAttribArray(g_IconLocPos);
+		glEnableVertexAttribArray(g_IconLocUV);
+		glEnableVertexAttribArray(g_IconLocColor);
+		glVertexAttribPointer(g_IconLocPos, 2, GL_FLOAT, GL_FALSE, sizeof(TouchVertex), (void*)0);
+		glVertexAttribPointer(g_IconLocUV, 2, GL_FLOAT, GL_FALSE, sizeof(TouchVertex), (void*)(sizeof(f32) * 2));
+		glVertexAttribPointer(g_IconLocColor, 4, GL_FLOAT, GL_FALSE, sizeof(TouchVertex), (void*)(sizeof(f32) * 4));
+
+		glUseProgram(g_IconShader);
+		glUniformMatrix4fv(g_IconLocProj, 1, GL_FALSE, proj);
+		glBindTexture(GL_TEXTURE_2D, g_IconTex);
+		glUniform1i(g_IconLocTex, 0);
+
+		glDrawArrays(GL_TRIANGLES, 0, g_IconVertCount);
+	}
 
 	// restore GL state
 	glUseProgram(curProgram);

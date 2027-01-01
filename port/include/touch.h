@@ -62,6 +62,8 @@ s32  touchGetEnabled(void);
 void touchSetEnabled(s32 v);
 s32  touchGetShowGamepad(void);
 void touchSetShowGamepad(s32 v);
+s32  touchGetButtonIcons(void);
+void touchSetButtonIcons(s32 v);
 s32  touchGetShowZones(void);
 void touchSetShowZones(s32 v);
 s32  touchGetHaptics(void);
